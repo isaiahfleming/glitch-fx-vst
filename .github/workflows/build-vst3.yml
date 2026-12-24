@@ -1,0 +1,146 @@
+name: Build Glitch FX VST3
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-vst3:
+    name: Build & Verify (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows-10-x64
+            os: windows-2022
+            artifact_name: Glitch-FX-Windows-x64-VST3
+            cmake_extra: -A x64 -DCMAKE_SYSTEM_VERSION=10.0
+            vst3_path: build/GlitchFX_artefacts/Release/VST3/Glitch FX.vst3
+            smoke_bin: build/Release/GlitchFX_DspSmokeTest.exe
+            host_bin: build/GlitchFX_Vst3HostTest_artefacts/Release/GlitchFX_Vst3HostTest.exe
+            platform_key: windows
+
+          - label: macOS-Universal
+            os: macos-14
+            artifact_name: Glitch-FX-macOS-Universal-VST3
+            cmake_extra: -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+            vst3_path: build/GlitchFX_artefacts/Release/VST3/Glitch FX.vst3
+            smoke_bin: build/GlitchFX_DspSmokeTest
+            host_bin: build/GlitchFX_Vst3HostTest_artefacts/Release/GlitchFX_Vst3HostTest
+            platform_key: macos
+
+          - label: Linux-x86_64
+            os: ubuntu-24.04
+            artifact_name: Glitch-FX-Linux-x86_64-VST3
+            cmake_extra: -G Ninja
+            vst3_path: build/GlitchFX_artefacts/Release/VST3/Glitch FX.vst3
+            smoke_bin: build/GlitchFX_DspSmokeTest
+            host_bin: build/GlitchFX_Vst3HostTest_artefacts/Release/GlitchFX_Vst3HostTest
+            platform_key: linux
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: matrix.platform_key == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git pkg-config \
+            libasound2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxext-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxrender-dev libgl1-mesa-dev
+
+      - name: Configure CMake
+        shell: bash
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGLITCHFX_BUILD_TESTS=ON ${{ matrix.cmake_extra }}
+
+      - name: Build VST3 & Test Targets
+        shell: bash
+        run: |
+          cmake --build build --config Release --target GlitchFX_VST3 GlitchFX_DspSmokeTest GlitchFX_Vst3HostTest --parallel
+
+      - name: Verify exported VST3 entry points (Linux)
+        if: matrix.platform_key == 'linux'
+        run: |
+          SO="${{ matrix.vst3_path }}/Contents/x86_64-linux/Glitch FX.so"
+          test -f "$SO"
+          nm -D "$SO" | grep -E " T (GetPluginFactory|ModuleEntry|ModuleExit)$"
+          test -f "${{ matrix.vst3_path }}/Contents/Resources/moduleinfo.json"
+
+      - name: Verify exported VST3 entry points (macOS)
+        if: matrix.platform_key == 'macos'
+        run: |
+          BIN="${{ matrix.vst3_path }}/Contents/MacOS/Glitch FX"
+          test -f "$BIN"
+          lipo -info "$BIN"
+          nm -gU "$BIN" | grep -E "(_GetPluginFactory|_bundleEntry|_bundleExit|_ModuleEntry|_ModuleExit)$"
+          test -f "${{ matrix.vst3_path }}/Contents/Resources/moduleinfo.json"
+
+      - name: Verify exported VST3 entry points (Windows 10+ x64)
+        if: matrix.platform_key == 'windows'
+        shell: cmd
+        run: |
+          set "DLL=build\GlitchFX_artefacts\Release\VST3\Glitch FX.vst3\Contents\x86_64-win\Glitch FX.vst3"
+          if not exist "%DLL%" (
+            echo ERROR: Missing Windows VST3 binary at %DLL%
+            exit /b 1
+          )
+          if not exist "build\GlitchFX_artefacts\Release\VST3\Glitch FX.vst3\Contents\Resources\moduleinfo.json" (
+            echo ERROR: Missing moduleinfo.json
+            exit /b 1
+          )
+          for /f "delims=" %%i in ('"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -find VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe') do set "DUMPBIN=%%i"
+          echo === dumpbin /exports ===
+          "%DUMPBIN%" /exports "%DLL%" | findstr /R "GetPluginFactory InitDll ExitDll"
+          if errorlevel 1 exit /b 1
+          "%DUMPBIN%" /exports "%DLL%" | findstr /C:"GetPluginFactory" || exit /b 1
+          "%DUMPBIN%" /exports "%DLL%" | findstr /C:"InitDll" || exit /b 1
+          "%DUMPBIN%" /exports "%DLL%" | findstr /C:"ExitDll" || exit /b 1
+
+      - name: Run DSP Smoke Test
+        shell: bash
+        run: |
+          "./${{ matrix.smoke_bin }}"
+
+      - name: Run VST3 Host-Load Test
+        shell: bash
+        run: |
+          "./${{ matrix.host_bin }}" "${{ matrix.vst3_path }}"
+
+      - name: Package VST3 bundle (Unix)
+        if: matrix.platform_key != 'windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          (cd build/GlitchFX_artefacts/Release/VST3 && zip -r "$GITHUB_WORKSPACE/dist/${{ matrix.artifact_name }}.zip" "Glitch FX.vst3")
+
+      - name: Package VST3 bundle (Windows)
+        if: matrix.platform_key == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "build/GlitchFX_artefacts/Release/VST3/Glitch FX.vst3" -DestinationPath "dist/${{ matrix.artifact_name }}.zip" -Force
+
+      - name: Upload VST3 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist/${{ matrix.artifact_name }}.zip
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/${{ matrix.artifact_name }}.zip
