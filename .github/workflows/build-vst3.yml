@@ -30,7 +30,7 @@ jobs:
             platform_key: windows
 
           - label: macOS-Universal
-            os: macos-15
+            os: macos-15-intel
             artifact_name: Glitch-FX-macOS-Universal-VST3-AU
             cmake_extra: -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
             build_targets: GlitchFX_VST3 GlitchFX_AU GlitchFX_DspSmokeTest GlitchFX_Vst3HostTest
