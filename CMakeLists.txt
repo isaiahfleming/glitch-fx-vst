@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GlitchFX VERSION 1.0.0 LANGUAGES C CXX)
+project(GlitchFX VERSION 2.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,19 +28,25 @@ else()
     FetchContent_MakeAvailable(JUCE)
 endif()
 
+if(APPLE)
+    set(GLITCHFX_FORMATS VST3 AU Standalone)
+else()
+    set(GLITCHFX_FORMATS VST3 Standalone)
+endif()
+
 juce_add_plugin(GlitchFX
     COMPANY_NAME                "GlitchFX Audio"
     COMPANY_WEBSITE             "https://example.com"
     BUNDLE_ID                   "com.glitchfxaudio.glitchfx"
     IS_SYNTH                    FALSE
-    NEEDS_MIDI_INPUT            FALSE
+    NEEDS_MIDI_INPUT            TRUE
     NEEDS_MIDI_OUTPUT           FALSE
     IS_MIDI_EFFECT              FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD     FALSE
     PLUGIN_MANUFACTURER_CODE    GfxA
     PLUGIN_CODE                 GlFx
-    FORMATS                     VST3 Standalone
+    FORMATS                     ${GLITCHFX_FORMATS}
     PRODUCT_NAME                "Glitch FX"
 )
 
@@ -53,6 +59,7 @@ target_sources(GlitchFX
         Source/UI/GlitchLookAndFeel.h
         Source/UI/GlitchLookAndFeel.cpp
         Source/DSP/TimingClock.h
+        Source/DSP/TextureEngine.h
         Source/DSP/SliceEngine.h
         Source/DSP/StutterEngine.h
         Source/DSP/GranularPitchEngine.h
@@ -80,6 +87,7 @@ target_link_libraries(GlitchFX
     PRIVATE
         juce::juce_audio_utils
         juce::juce_audio_processors
+        juce::juce_audio_formats
         juce::juce_gui_basics
     PUBLIC
         juce::juce_recommended_config_flags

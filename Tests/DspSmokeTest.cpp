@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 using namespace glitchfx::dsp;
@@ -15,11 +16,12 @@ namespace
 constexpr double kSampleRate = 48000.0;
 constexpr double kTwoPi = 6.28318530717958647692;
 
-float computeRms(const std::vector<float>& buf, size_t start = 0)
+float computeRms(const std::vector<float>& buf, size_t start = 0, size_t end = 0)
 {
+    const size_t stop = (end > start && end <= buf.size()) ? end : buf.size();
     double sum = 0.0;
     size_t count = 0;
-    for (size_t i = start; i < buf.size(); ++i)
+    for (size_t i = start; i < stop; ++i)
     {
         sum += static_cast<double>(buf[i]) * static_cast<double>(buf[i]);
         ++count;
@@ -47,7 +49,6 @@ bool allFinite(const std::vector<float>& l, const std::vector<float>& r)
     return true;
 }
 
-// Measures energy of a signal within a bandpass region using a 2-pole RBJ BPF
 float measureBandRms(const std::vector<float>& sig, double sampleRate, double centerHz, double q = 2.0, size_t skip = 0)
 {
     Biquad bpf;
@@ -66,7 +67,6 @@ float measureBandRms(const std::vector<float>& sig, double sampleRate, double ce
     return count > 0 ? static_cast<float>(std::sqrt(sum / static_cast<double>(count))) : 0.0f;
 }
 
-// Generates a vowel-like rich harmonic signal (sawtooth filtered with two formants at 650 Hz and 1900 Hz)
 void generateFormantSignal(std::vector<float>& l, std::vector<float>& r, double f0, double sampleRate)
 {
     Biquad f1, f2;
@@ -76,7 +76,6 @@ void generateFormantSignal(std::vector<float>& l, std::vector<float>& r, double 
     double phase = 0.0;
     for (size_t i = 0; i < l.size(); ++i)
     {
-        // Band-limited-ish harmonic sum (1..24 harmonics)
         float src = 0.0f;
         for (int h = 1; h <= 24; ++h)
         {
@@ -96,13 +95,16 @@ void generateFormantSignal(std::vector<float>& l, std::vector<float>& r, double 
 }
 
 void runBlocks(GlitchDSPChain& chain, std::vector<float>& l, std::vector<float>& r,
-               const GlitchParams& p, TransportInfo t, int blockSize = 256)
+               const GlitchParams& p, TransportInfo t, int blockSize = 256,
+               const SampleView& sv = SampleView{}, const SamplePlaybackState& sp = SamplePlaybackState{})
 {
     const int total = static_cast<int>(l.size());
+    SamplePlaybackState localSp = sp;
     for (int offset = 0; offset < total; offset += blockSize)
     {
         const int n = std::min(blockSize, total - offset);
-        chain.process(l.data() + offset, r.data() + offset, n, p, t);
+        chain.process(l.data() + offset, r.data() + offset, n, p, t, sv, localSp);
+        localSp.retriggerRequested = false;
         if (t.hasHostPpq && t.isPlaying)
             t.ppqPosition += (t.bpm / (60.0 * kSampleRate)) * n;
     }
@@ -148,6 +150,11 @@ int main()
         p.glitchMacro = 1.0f;
         p.gate = 1.0f;
         p.pitchSemitones = 12.0f;
+        p.stutterEnable = true;
+        p.gateEnable = true;
+        p.sliceEnable = true;
+        p.pitchEnable = true;
+        p.textureEnable = true;
         p.dryWet = 0.0f;
         TransportInfo t{ 128.0, 0.0, true, true, true };
         runBlocks(chain, outL, outR, p, t);
@@ -161,7 +168,7 @@ int main()
         ok &= check(maxDiff < 1.0e-5f, "Dry/Wet 0% bypass transparency", buf);
     }
 
-    // 2. GLITCH macro 0% transparency at 100% wet
+    // 2. GLITCH macro 0% transparency at 100% wet (with all stages enabled)
     {
         GlitchDSPChain chain;
         chain.prepare(kSampleRate);
@@ -178,6 +185,11 @@ int main()
         p.gate = 1.0f;
         p.stutter = 0.75f;
         p.pitchSemitones = -12.0f;
+        p.stutterEnable = true;
+        p.gateEnable = true;
+        p.sliceEnable = true;
+        p.pitchEnable = true;
+        p.textureEnable = true;
         p.dryWet = 1.0f;
         TransportInfo t{ 128.0, 0.0, true, true, true };
         runBlocks(chain, outL, outR, p, t);
@@ -191,7 +203,7 @@ int main()
         ok &= check(maxDiff < 1.0e-4f, "GLITCH macro 0% full-wet transparency", buf);
     }
 
-    // 3. Gate full mute (GATE=100%, GLITCH=100%, WET=100%)
+    // 3. Gate full mute (GATE=100%, gateEnable=true, GLITCH=100%, WET=100%)
     {
         GlitchDSPChain chain;
         chain.prepare(kSampleRate);
@@ -205,19 +217,20 @@ int main()
         GlitchParams p;
         p.glitchMacro = 1.0f;
         p.gate = 1.0f;
+        p.gateEnable = true;
+        p.textureEnable = false;
         p.dryWet = 1.0f;
         p.pitchSemitones = 0.0f;
         TransportInfo t{ 128.0, 0.0, true, true, true };
         runBlocks(chain, l, r, p, t);
 
-        // Skip first 50 ms for envelope release smoothing to settle
         const float tailRms = computeRms(l, static_cast<size_t>(kSampleRate * 0.05));
         char buf[128];
         std::snprintf(buf, sizeof(buf), "tailRMS=%.2e", tailRms);
         ok &= check(tailRms < 1.0e-4f, "Gate 100% full mute silence", buf);
     }
 
-    // 4. Gate full on (GATE=0%, GLITCH=100%, WET=100%, no pitch shift) passes audio
+    // 4. Gate full on (GATE=0%, gateEnable=true, GLITCH=100%, WET=100%) passes audio
     {
         GlitchDSPChain chain;
         chain.prepare(kSampleRate);
@@ -231,6 +244,7 @@ int main()
         GlitchParams p;
         p.glitchMacro = 1.0f;
         p.gate = 0.0f;
+        p.gateEnable = true;
         p.density = 0.8f;
         p.dryWet = 1.0f;
         TransportInfo t{ 128.0, 0.0, true, true, true };
@@ -242,7 +256,7 @@ int main()
         ok &= check(rms > 0.15f && allFinite(l, r), "Gate 0% full-on passes active audio", buf);
     }
 
-    // 5. Parameter sweep across all slice counts, stutter subdivisions, pitch (-12..+12), density, sync/free, & randomize
+    // 5. Parameter sweep across all slice counts, stutter subdivisions, pitch (-12..+12), density, texture, sync/free, & randomize
     {
         GlitchDSPChain chain;
         chain.prepare(kSampleRate);
@@ -270,6 +284,14 @@ int main()
                 p.density = static_cast<float>(sliceIdx) * 0.25f;
                 p.dryWet = 0.85f;
                 p.tempoSync = ((sliceIdx + subIdx) % 2) == 0;
+                p.stutterEnable = true;
+                p.gateEnable = true;
+                p.sliceEnable = true;
+                p.pitchEnable = true;
+                p.textureEnable = true;
+                p.textureMode = static_cast<float>(subIdx) * 0.25f;
+                p.textureLength = static_cast<float>(sliceIdx) * 0.22f;
+                p.textureDensity = 0.2f + 0.18f * subIdx;
 
                 if (subIdx == 2)
                     chain.randomizePatterns(static_cast<uint32_t>(1000 + sliceIdx * 77 + subIdx));
@@ -299,25 +321,17 @@ int main()
         const float dryF2 = measureBandRms(dryL, kSampleRate, 1900.0, 2.2, skip);
         const float dryRatio = dryF1 / std::max(1.0e-5f, dryF2);
 
-        // Shift UP +12 st
         auto upL = dryL, upR = dryR;
         {
             GlitchDSPChain chain;
             chain.prepare(kSampleRate);
-            // Neutral slice pattern so we isolate pitch & formant preservation
-            PatternSnapshot neutral;
-            for (int i = 0; i < SlicePattern::kMaxSlices; ++i)
-            {
-                neutral.slice.sourceSlice[static_cast<size_t>(i)] = static_cast<uint8_t>(i);
-                neutral.slice.frozen[static_cast<size_t>(i)] = 0;
-            }
-            neutral.gate = GatePattern::makeDefault();
-            chain.setPatterns(neutral);
-
             GlitchParams p;
             p.glitchMacro = 1.0f;
-            p.stutter = 0.0f;
-            p.gate = 0.0f;
+            p.stutterEnable = false;
+            p.gateEnable = false;
+            p.sliceEnable = false;
+            p.textureEnable = false;
+            p.pitchEnable = true;
             p.pitchSemitones = 12.0f;
             p.density = 0.9f;
             p.dryWet = 1.0f;
@@ -329,22 +343,17 @@ int main()
         const float upF2 = measureBandRms(upL, kSampleRate, 1900.0, 2.2, skip);
         const float upRatio = upF1 / std::max(1.0e-5f, upF2);
 
-        // Shift DOWN -12 st
         auto downL = dryL, downR = dryR;
         {
             GlitchDSPChain chain;
             chain.prepare(kSampleRate);
-            PatternSnapshot neutral;
-            for (int i = 0; i < SlicePattern::kMaxSlices; ++i)
-            {
-                neutral.slice.sourceSlice[static_cast<size_t>(i)] = static_cast<uint8_t>(i);
-                neutral.slice.frozen[static_cast<size_t>(i)] = 0;
-            }
-            chain.setPatterns(neutral);
-
             GlitchParams p;
             p.glitchMacro = 1.0f;
-            p.gate = 0.0f;
+            p.stutterEnable = false;
+            p.gateEnable = false;
+            p.sliceEnable = false;
+            p.textureEnable = false;
+            p.pitchEnable = true;
             p.pitchSemitones = -12.0f;
             p.density = 0.9f;
             p.dryWet = 1.0f;
@@ -368,7 +377,6 @@ int main()
         GlitchDSPChain chain;
         chain.prepare(kSampleRate);
         std::vector<float> l(8192, 4.0f), r(8192, -4.0f);
-        // Inject NaN once to verify sanitize()
         l[100] = std::numeric_limits<float>::quiet_NaN();
         r[200] = std::numeric_limits<float>::infinity();
         GlitchParams p;
@@ -398,6 +406,126 @@ int main()
             if (p1.slice.sourceSlice[static_cast<size_t>(i)] != p2.slice.sourceSlice[static_cast<size_t>(i)])
                 sliceDiff = true;
         ok &= check(diff && sliceDiff, "Randomize updates both gate & slice patterns");
+    }
+
+    // 9. v2.0 Per-effect independent toggles: disabling all 5 effects bypasses cleanly at 100% wet & 100% macro
+    {
+        GlitchDSPChain chain;
+        chain.prepare(kSampleRate);
+        std::vector<float> inL(numSamples), inR(numSamples);
+        for (size_t i = 0; i < numSamples; ++i)
+        {
+            const float s = 0.45f * std::sin(static_cast<float>(kTwoPi * 311.13 * i / kSampleRate));
+            inL[i] = s;
+            inR[i] = -s * 0.7f;
+        }
+        auto outL = inL, outR = inR;
+        GlitchParams p;
+        p.glitchMacro = 1.0f;
+        p.dryWet = 1.0f;
+        p.gate = 1.0f;
+        p.pitchSemitones = 12.0f;
+        p.stutter = 0.8f;
+        p.stutterEnable = false;
+        p.gateEnable = false;
+        p.sliceEnable = false;
+        p.pitchEnable = false;
+        p.textureEnable = false;
+        TransportInfo t{ 128.0, 0.0, true, true, true };
+        runBlocks(chain, outL, outR, p, t);
+
+        float maxDiff = 0.0f;
+        for (size_t i = 0; i < numSamples; ++i)
+            maxDiff = std::max({ maxDiff, std::fabs(outL[i] - inL[i]), std::fabs(outR[i] - inR[i]) });
+
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "maxDiff=%.2e", maxDiff);
+        ok &= check(maxDiff < 1.0e-5f, "v2.0 All 5 per-effect toggles OFF bypass cleanly", buf);
+    }
+
+    // 10. v2.0 Sample-to-Texture: Short rhythmic glitch texture from dropped-in sample buffer
+    {
+        // Build a synthetic 0.5 s chord sample
+        const size_t smpLen = static_cast<size_t>(kSampleRate * 0.5);
+        std::vector<float> smpL(smpLen), smpR(smpLen);
+        for (size_t i = 0; i < smpLen; ++i)
+        {
+            const double tt = static_cast<double>(i) / kSampleRate;
+            const float env = static_cast<float>(std::exp(-tt * 3.5));
+            smpL[i] = env * static_cast<float>(0.45 * std::sin(kTwoPi * 220.0 * tt) + 0.30 * std::sin(kTwoPi * 329.63 * tt));
+            smpR[i] = env * static_cast<float>(0.45 * std::sin(kTwoPi * 220.0 * tt + 0.4) + 0.30 * std::sin(kTwoPi * 440.0 * tt));
+        }
+        SampleView sv{ smpL.data(), smpR.data(), static_cast<int>(smpLen), kSampleRate };
+
+        GlitchDSPChain chain;
+        chain.prepare(kSampleRate);
+        std::vector<float> l(numSamples, 0.0f), r(numSamples, 0.0f);
+
+        GlitchParams p;
+        p.glitchMacro = 0.85f;
+        p.dryWet = 1.0f;
+        p.stutterEnable = false;
+        p.gateEnable = false;
+        p.sliceEnable = false;
+        p.pitchEnable = false;
+        p.textureEnable = true;
+        p.textureMode = 0.0f;     // Short GLITCH texture
+        p.textureLength = 0.10f;
+        p.textureDensity = 0.70f;
+        p.useSampleSource = true;
+        p.sampleHold = true;
+
+        TransportInfo t{ 128.0, 0.0, true, true, true };
+        runBlocks(chain, l, r, p, t, 256, sv);
+
+        const float rms = computeRms(l, static_cast<size_t>(kSampleRate * 0.05));
+        const float peak = std::max(maxAbs(l), maxAbs(r));
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "glitchTexRMS=%.4f peak=%.3f", rms, peak);
+        ok &= check(allFinite(l, r) && rms > 0.04f && peak <= 1.001f,
+                    "v2.0 Sample-to-Texture short GLITCH mode from sample buffer", buf);
+    }
+
+    // 11. v2.0 Sample-to-Texture: Long evolving atmospheric PAD tail from a short 50 ms impulse
+    {
+        const size_t totalLen = static_cast<size_t>(kSampleRate * 1.5);
+        const size_t burstLen = static_cast<size_t>(kSampleRate * 0.05); // 50 ms impulse
+        std::vector<float> l(totalLen, 0.0f), r(totalLen, 0.0f);
+        for (size_t i = 0; i < burstLen; ++i)
+        {
+            const double tt = static_cast<double>(i) / kSampleRate;
+            const float win = static_cast<float>(std::sin(3.14159265 * static_cast<double>(i) / static_cast<double>(burstLen)));
+            const float sig = win * static_cast<float>(0.55 * std::sin(kTwoPi * 330.0 * tt) + 0.35 * std::sin(kTwoPi * 495.0 * tt));
+            l[i] = sig;
+            r[i] = sig * 0.9f;
+        }
+
+        GlitchDSPChain chain;
+        chain.prepare(kSampleRate);
+        GlitchParams p;
+        p.glitchMacro = 1.0f;
+        p.dryWet = 1.0f;
+        p.stutterEnable = false;
+        p.gateEnable = false;
+        p.sliceEnable = false;
+        p.pitchEnable = false;
+        p.textureEnable = true;
+        p.textureMode = 1.0f;     // Long atmospheric PAD
+        p.textureLength = 0.95f;
+        p.textureDensity = 0.85f;
+        p.useSampleSource = false;
+
+        TransportInfo t{ 128.0, 0.0, true, true, true };
+        runBlocks(chain, l, r, p, t);
+
+        // Measure sustained atmospheric pad tail between 0.50 s and 1.40 s (long after the 50 ms impulse ended!)
+        const float tailRmsL = computeRms(l, static_cast<size_t>(kSampleRate * 0.50), static_cast<size_t>(kSampleRate * 1.40));
+        const float tailRmsR = computeRms(r, static_cast<size_t>(kSampleRate * 0.50), static_cast<size_t>(kSampleRate * 1.40));
+        const float peak = std::max(maxAbs(l), maxAbs(r));
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "padTailRMS_L=%.4f padTailRMS_R=%.4f peak=%.3f", tailRmsL, tailRmsR, peak);
+        ok &= check(allFinite(l, r) && tailRmsL > 0.015f && tailRmsR > 0.015f && peak <= 1.001f,
+                    "v2.0 Sample-to-Texture long atmospheric PAD tail after 50 ms impulse", buf);
     }
 
     std::cout << (ok ? "\nALL DSP SMOKE TESTS PASSED\n" : "\nSOME DSP TESTS FAILED\n");

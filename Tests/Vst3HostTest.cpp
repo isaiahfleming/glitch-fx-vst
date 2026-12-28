@@ -72,13 +72,11 @@ void generateTestSignal(juce::AudioBuffer<float>& buf, int64_t sampleOffset, dou
     for (int i = 0; i < n; ++i)
     {
         const double t = static_cast<double>(sampleOffset + i) / sampleRate;
-        // 128 BPM kick-like pulse envelope (every 0.46875 s)
         const double beatPos = std::fmod(t, 60.0 / 128.0);
         const double kickEnv = std::exp(-beatPos * 14.0);
         const double kickFreq = 55.0 + 110.0 * std::exp(-beatPos * 28.0);
         const float kick = static_cast<float>(0.45 * kickEnv * std::sin(kTwoPi * kickFreq * beatPos));
 
-        // Stereo harmonic chord pad (A minor triad + octave)
         const float padL = static_cast<float>(0.14 * std::sin(kTwoPi * 220.0 * t)
                                               + 0.10 * std::sin(kTwoPi * 261.63 * t)
                                               + 0.08 * std::sin(kTwoPi * 329.63 * t)
@@ -105,7 +103,7 @@ int main(int argc, char* argv[])
 
     juce::ScopedJuceInitialiser_GUI juceInit;
     const juce::String vst3Path(argv[1]);
-    std::cout << "=== Glitch FX VST3 Host-Load Test ===\n";
+    std::cout << "=== Glitch FX v2.0 VST3 Host-Load Test ===\n";
     std::cout << "Bundle: " << vst3Path.toStdString() << "\n";
 
     bool ok = true;
@@ -149,15 +147,14 @@ int main(int argc, char* argv[])
     if (instance == nullptr)
         return 1;
 
-    // Verify stereo I/O configuration
     const int inCh = instance->getTotalNumInputChannels();
     const int outCh = instance->getTotalNumOutputChannels();
     ok &= check(inCh == 2 && outCh == 2, "Stereo bus I/O verified",
                 std::to_string(inCh) + " in / " + std::to_string(outCh) + " out");
 
-    // Verify all 8 required parameters are exposed through the VST3 host interface
     std::cout << "  Exposed VST3 parameters (" << instance->getParameters().size() << "):\n";
-    for (int i = 0; i < instance->getParameters().size(); ++i)
+    const int maxPrint = std::min(24, static_cast<int>(instance->getParameters().size()));
+    for (int i = 0; i < maxPrint; ++i)
     {
         auto* p = instance->getParameters()[i];
         std::cout << "    [" << i << "] " << p->getName(64).toStdString()
@@ -166,7 +163,10 @@ int main(int argc, char* argv[])
     }
 
     const std::vector<juce::String> requiredParams = {
-        "GLITCH", "STUTTER", "GATE", "SLICE", "PITCH", "DENSITY", "DRY/WET", "TEMPO SYNC"
+        "GLITCH", "STUTTER", "GATE", "SLICE", "PITCH", "DENSITY", "DRY/WET", "TEMPO SYNC",
+        "STUTTER ON", "GATE ON", "SLICE ON", "PITCH ON", "TEXTURE ON",
+        "TEXTURE MODE", "TEX LENGTH", "TEX DENSITY",
+        "SAMPLE SOURCE", "SAMPLE HOLD"
     };
     int matchedCount = 0;
     for (const auto& name : requiredParams)
@@ -178,29 +178,34 @@ int main(int argc, char* argv[])
             std::cerr << "    MISSING PARAM: " << name.toStdString() << "\n";
     }
     ok &= check(matchedCount == static_cast<int>(requiredParams.size()),
-                "All 8 required parameters exposed by VST3 host interface",
+                "All 18 v2.0 parameters exposed by VST3 host interface",
                 std::to_string(matchedCount) + "/" + std::to_string(requiredParams.size()));
 
-    // Prepare & attach mock transport playhead (128 BPM)
     MockPlayHead playHead;
     instance->setPlayHead(&playHead);
     instance->prepareToPlay(kSampleRate, kBlockSize);
 
-    // Apply parameter sweep values
     auto setNorm = [&](const juce::String& name, float val) {
         if (auto* p = findParam(*instance, name))
             p->setValueNotifyingHost(val);
     };
-    setNorm("GLITCH",     0.75f);
-    setNorm("STUTTER",    0.50f);
-    setNorm("GATE",       0.35f);
-    setNorm("SLICE",      0.50f); // 8 slices
-    setNorm("PITCH",      0.75f); // +6 semitones
-    setNorm("DENSITY",    0.60f);
-    setNorm("DRY/WET",    0.80f);
-    setNorm("TEMPO SYNC", 1.00f);
+    setNorm("GLITCH",       0.75f);
+    setNorm("STUTTER",      0.50f);
+    setNorm("GATE",         0.35f);
+    setNorm("SLICE",        0.50f);
+    setNorm("PITCH",        0.75f);
+    setNorm("DENSITY",      0.60f);
+    setNorm("DRY/WET",      0.80f);
+    setNorm("TEMPO SYNC",   1.00f);
+    setNorm("STUTTER ON",   1.00f);
+    setNorm("GATE ON",      1.00f);
+    setNorm("SLICE ON",     1.00f);
+    setNorm("PITCH ON",     1.00f);
+    setNorm("TEXTURE ON",   1.00f);
+    setNorm("TEXTURE MODE", 0.85f);
+    setNorm("TEX LENGTH",   0.75f);
+    setNorm("TEX DENSITY",  0.70f);
 
-    // Process 64 stereo blocks (~0.68 s) through the real VST3 binary
     juce::AudioBuffer<float> audioBuf(2, kBlockSize);
     juce::MidiBuffer midiBuf;
     double sumSq = 0.0;
@@ -215,16 +220,17 @@ int main(int argc, char* argv[])
         generateTestSignal(audioBuf, offset, kSampleRate);
         midiBuf.clear();
 
-        // Sweep stutter/pitch slightly mid-stream to mimic automation
         if (b == 24)
         {
-            setNorm("STUTTER", 0.25f);
-            setNorm("PITCH",   0.25f); // -6 st
+            setNorm("STUTTER",      0.25f);
+            setNorm("PITCH",        0.25f);
+            setNorm("TEXTURE MODE", 0.15f);
         }
         else if (b == 48)
         {
-            setNorm("GLITCH",  0.90f);
-            setNorm("GATE",    0.45f);
+            setNorm("GLITCH",     0.90f);
+            setNorm("GATE",       0.45f);
+            setNorm("GATE ON",    0.00f);
         }
 
         instance->processBlock(audioBuf, midiBuf);
@@ -258,11 +264,10 @@ int main(int argc, char* argv[])
     ok &= check(allFinite && rms > 0.02f && peakAbs <= 1.001f,
                 "Processed stereo audio blocks (finite, non-silent, peak <= 1.0)", statsBuf);
 
-    // State save/restore round-trip verification
     if (auto* glitchParam = findParam(*instance, "GLITCH"))
     {
         glitchParam->setValueNotifyingHost(0.25f);
-        // VST3 delivers host parameter edits to the processor on the next audio block.
+        midiBuf.clear();
         instance->processBlock(audioBuf, midiBuf);
         juce::MemoryBlock stateBlob;
         instance->getStateInformation(stateBlob);
@@ -283,7 +288,6 @@ int main(int argc, char* argv[])
         ok &= check(false, "State round-trip skipped (GLITCH param not found)");
     }
 
-    // Clean shutdown
     instance->setPlayHead(nullptr);
     instance->releaseResources();
     instance.reset();

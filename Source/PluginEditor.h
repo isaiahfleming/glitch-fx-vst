@@ -4,7 +4,10 @@
 #include "PluginProcessor.h"
 #include "UI/GlitchLookAndFeel.h"
 
+#include <memory>
+
 class GlitchFXAudioProcessorEditor : public juce::AudioProcessorEditor,
+                                     public juce::FileDragAndDropTarget,
                                      private juce::Timer
 {
 public:
@@ -13,6 +16,12 @@ public:
 
     void paint(juce::Graphics&) override;
     void resized() override;
+
+    // FileDragAndDropTarget
+    bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void fileDragEnter(const juce::StringArray& files, int x, int y) override;
+    void fileDragExit(const juce::StringArray& files) override;
+    void filesDropped(const juce::StringArray& files, int x, int y) override;
 
 private:
     void timerCallback() override;
@@ -23,7 +32,9 @@ private:
                        juce::Colour accent,
                        bool isMacro = false,
                        bool isBipolar = false);
+    void configurePowerPill(juce::ToggleButton& btn, juce::Colour accent);
     void refreshReadouts();
+    void openSampleChooser();
 
     GlitchFXAudioProcessor& audioProcessor;
     glitchfx::ui::GlitchLookAndFeel lnf;
@@ -33,20 +44,40 @@ private:
     juce::TextButton randomizeButton   { "RANDOMIZE" };
     juce::Label bpmBadge;
 
-    // Centerpiece macro knob
+    // Sample Drop Zone & Waveform Strip
+    glitchfx::ui::SampleWaveformDisplay waveformDisplay;
+    juce::TextButton loadSampleButton   { "LOAD" };
+    juce::TextButton clearSampleButton  { "CLEAR" };
+    juce::ToggleButton sampleSourceButton { "SAMPLE" };
+    juce::ToggleButton sampleHoldButton   { "HOLD" };
+    std::unique_ptr<juce::FileChooser> fileChooser;
+
+    // Centerpiece macro knob + Dry/Wet
     juce::Slider glitchSlider;
     juce::Label glitchNameLabel;
     juce::Label glitchValueLabel;
 
-    // Secondary knobs (3 left, 3 right)
+    juce::Slider dryWetSlider;
+    juce::Label dryWetName;
+    juce::Label dryWetValue;
+
+    // Left card: TIME & RHYTHM (with individual ON/OFF power pills)
     juce::Slider stutterSlider, gateSlider, sliceSlider;
-    juce::Slider pitchSlider, densitySlider, dryWetSlider;
-
     juce::Label stutterName, gateName, sliceName;
-    juce::Label pitchName, densityName, dryWetName;
-
     juce::Label stutterValue, gateValue, sliceValue;
-    juce::Label pitchValue, densityValue, dryWetValue;
+    juce::ToggleButton stutterEnableBtn, gateEnableBtn, sliceEnableBtn;
+
+    // Right card: GRAIN & TEXTURE
+    juce::Slider pitchSlider, densitySlider;
+    juce::Label pitchName, densityName;
+    juce::Label pitchValue, densityValue;
+    juce::ToggleButton pitchEnableBtn;
+
+    // Sample-to-Texture sub-panel
+    juce::ToggleButton textureEnableBtn;
+    juce::Slider texLengthSlider, texDensitySlider, texModeSlider;
+    juce::Label texLengthName, texDensityName, texModeName;
+    juce::Label texLengthValue, texDensityValue, texModeZoneBadge;
 
     // Live visualizers
     glitchfx::ui::GatePatternVisualizer gateViz;
@@ -67,8 +98,22 @@ private:
     std::unique_ptr<SliderAttachment> dryWetAtt;
     std::unique_ptr<ButtonAttachment> tempoSyncAtt;
 
+    std::unique_ptr<ButtonAttachment> stutterEnableAtt;
+    std::unique_ptr<ButtonAttachment> gateEnableAtt;
+    std::unique_ptr<ButtonAttachment> sliceEnableAtt;
+    std::unique_ptr<ButtonAttachment> pitchEnableAtt;
+    std::unique_ptr<ButtonAttachment> textureEnableAtt;
+
+    std::unique_ptr<SliderAttachment> texModeAtt;
+    std::unique_ptr<SliderAttachment> texLengthAtt;
+    std::unique_ptr<SliderAttachment> texDensityAtt;
+
+    std::unique_ptr<ButtonAttachment> sampleSourceAtt;
+    std::unique_ptr<ButtonAttachment> sampleHoldAtt;
+
     glitchfx::dsp::PatternSnapshot cachedPattern;
     uint32_t cachedPatternVersion = 0;
+    uint32_t cachedSampleVersion = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GlitchFXAudioProcessorEditor)
 };
