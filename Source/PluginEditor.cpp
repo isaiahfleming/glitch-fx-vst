@@ -1,86 +1,130 @@
 #include "PluginEditor.h"
 
-using glitchfx::ui::Palette;
+#include <cmath>
+
+using namespace glitchfx::ui;
 
 GlitchFXAudioProcessorEditor::GlitchFXAudioProcessorEditor(GlitchFXAudioProcessor& p)
     : AudioProcessorEditor(&p), audioProcessor(p)
 {
     setLookAndFeel(&lnf);
-    setSize(820, 540);
+    setSize(960, 680);
 
     // Header controls
-    tempoSyncButton.setClickingTogglesState(true);
+    tempoSyncButton.getProperties().set("accentColour", static_cast<juce::int64>(Palette::cyan.getARGB()));
     addAndMakeVisible(tempoSyncButton);
 
-    randomizeButton.getProperties().set("isRandomize", true);
+    randomizeButton.getProperties().set("accentColour", static_cast<juce::int64>(Palette::violet.getARGB()));
     randomizeButton.onClick = [this] {
-        cachedPattern = audioProcessor.randomizePatterns();
-        cachedPatternVersion = audioProcessor.getPatternVersion();
-        refreshReadouts();
+        audioProcessor.randomizePatterns();
+        cachedPatternVersion = 0;
     };
     addAndMakeVisible(randomizeButton);
 
     bpmBadge.setJustificationType(juce::Justification::centred);
-    bpmBadge.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
+    bpmBadge.setFont(juce::FontOptions(11.5f).withStyle("Bold"));
     bpmBadge.setColour(juce::Label::textColourId, Palette::cyan);
+    bpmBadge.setColour(juce::Label::backgroundColourId, Palette::cardBg);
     addAndMakeVisible(bpmBadge);
 
-    // Centerpiece macro knob
+    // Sample Drop Zone & Waveform Strip
+    addAndMakeVisible(waveformDisplay);
+
+    loadSampleButton.getProperties().set("accentColour", static_cast<juce::int64>(Palette::cyan.getARGB()));
+    loadSampleButton.onClick = [this] { openSampleChooser(); };
+    addAndMakeVisible(loadSampleButton);
+
+    clearSampleButton.getProperties().set("accentColour", static_cast<juce::int64>(Palette::coral.getARGB()));
+    clearSampleButton.onClick = [this] { audioProcessor.clearLoadedSample(); };
+    addAndMakeVisible(clearSampleButton);
+
+    sampleSourceButton.getProperties().set("accentColour", static_cast<juce::int64>(Palette::cyan.getARGB()));
+    addAndMakeVisible(sampleSourceButton);
+
+    sampleHoldButton.getProperties().set("accentColour", static_cast<juce::int64>(Palette::amber.getARGB()));
+    addAndMakeVisible(sampleHoldButton);
+
+    // Centerpiece GLITCH macro knob + Dry/Wet
     configureKnob(glitchSlider, glitchNameLabel, glitchValueLabel, "GLITCH", Palette::cyan, true, false);
-    glitchNameLabel.setFont(juce::Font(juce::FontOptions(15.0f, juce::Font::bold)));
-    glitchValueLabel.setFont(juce::Font(juce::FontOptions(22.0f, juce::Font::bold)));
-    glitchValueLabel.setColour(juce::Label::textColourId, Palette::cyan);
+    configureKnob(dryWetSlider, dryWetName, dryWetValue, "DRY / WET", Palette::emerald);
 
-    // Left wing knobs
+    // Left card knobs + power pills
     configureKnob(stutterSlider, stutterName, stutterValue, "STUTTER", Palette::coral);
-    configureKnob(gateSlider,    gateName,    gateValue,    "GATE",    Palette::amber);
-    configureKnob(sliceSlider,   sliceName,   sliceValue,   "SLICE",   Palette::emerald);
+    configureKnob(gateSlider, gateName, gateValue, "GATE", Palette::amber);
+    configureKnob(sliceSlider, sliceName, sliceValue, "SLICE", Palette::emerald);
 
-    // Right wing knobs
-    configureKnob(pitchSlider,   pitchName,   pitchValue,   "PITCH",   Palette::violet, false, true);
+    configurePowerPill(stutterEnableBtn, Palette::coral);
+    configurePowerPill(gateEnableBtn, Palette::amber);
+    configurePowerPill(sliceEnableBtn, Palette::emerald);
+
+    // Right card knobs + power pills
+    configureKnob(pitchSlider, pitchName, pitchValue, "PITCH", Palette::violet, false, true);
     configureKnob(densitySlider, densityName, densityValue, "DENSITY", Palette::cyan);
-    configureKnob(dryWetSlider,  dryWetName,  dryWetValue,  "DRY/WET", Palette::emerald);
+    configurePowerPill(pitchEnableBtn, Palette::violet);
 
-    // Live visualizer labels & components
-    auto styleVizTitle = [](juce::Label& lbl, const juce::String& text, juce::Colour col) {
-        lbl.setText(text, juce::dontSendNotification);
-        lbl.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
-        lbl.setColour(juce::Label::textColourId, col);
-        lbl.setJustificationType(juce::Justification::centredLeft);
-    };
-    styleVizTitle(gateVizTitle,  "16-STEP GATE PATTERN  //  DROPOUT MATRIX", Palette::amber);
-    styleVizTitle(sliceVizTitle, "SLICE ORDER & FREEZE  //  WHITE BAR = FROZEN", Palette::cyan);
+    // Sample-to-Texture sub-panel
+    configurePowerPill(textureEnableBtn, Palette::cyan);
+    configureKnob(texLengthSlider, texLengthName, texLengthValue, "TEX LENGTH", Palette::cyan);
+    configureKnob(texDensitySlider, texDensityName, texDensityValue, "TEX DENSITY", Palette::violet);
 
+    texModeSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+    texModeSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    addAndMakeVisible(texModeSlider);
+
+    texModeName.setText("GLITCH  <--->  PAD", juce::dontSendNotification);
+    texModeName.setJustificationType(juce::Justification::centredLeft);
+    texModeName.setFont(juce::FontOptions(10.0f).withStyle("Bold"));
+    texModeName.setColour(juce::Label::textColourId, Palette::textMuted);
+    addAndMakeVisible(texModeName);
+
+    texModeZoneBadge.setJustificationType(juce::Justification::centred);
+    texModeZoneBadge.setFont(juce::FontOptions(10.0f).withStyle("Bold"));
+    texModeZoneBadge.setColour(juce::Label::textColourId, Palette::cyan);
+    texModeZoneBadge.setColour(juce::Label::backgroundColourId, Palette::bgDark);
+    addAndMakeVisible(texModeZoneBadge);
+
+    // Visualizers
+    gateVizTitle.setText("16-STEP GATE PATTERN", juce::dontSendNotification);
+    gateVizTitle.setJustificationType(juce::Justification::centredLeft);
+    gateVizTitle.setFont(juce::FontOptions(10.5f).withStyle("Bold"));
+    gateVizTitle.setColour(juce::Label::textColourId, Palette::textMuted);
     addAndMakeVisible(gateVizTitle);
-    addAndMakeVisible(sliceVizTitle);
     addAndMakeVisible(gateViz);
+
+    sliceVizTitle.setText("SLICE ORDER & FREEZE", juce::dontSendNotification);
+    sliceVizTitle.setJustificationType(juce::Justification::centredLeft);
+    sliceVizTitle.setFont(juce::FontOptions(10.5f).withStyle("Bold"));
+    sliceVizTitle.setColour(juce::Label::textColourId, Palette::textMuted);
+    addAndMakeVisible(sliceVizTitle);
     addAndMakeVisible(sliceViz);
 
-    // Bind APVTS attachments
+    // Attach all 18 APVTS parameters
     auto& apvts = audioProcessor.getAPVTS();
-    glitchAtt    = std::make_unique<SliderAttachment>(apvts, GlitchFXAudioProcessor::kParamGlitch,    glitchSlider);
-    stutterAtt   = std::make_unique<SliderAttachment>(apvts, GlitchFXAudioProcessor::kParamStutter,   stutterSlider);
-    gateAtt      = std::make_unique<SliderAttachment>(apvts, GlitchFXAudioProcessor::kParamGate,      gateSlider);
-    sliceAtt     = std::make_unique<SliderAttachment>(apvts, GlitchFXAudioProcessor::kParamSlice,     sliceSlider);
-    pitchAtt     = std::make_unique<SliderAttachment>(apvts, GlitchFXAudioProcessor::kParamPitch,     pitchSlider);
-    densityAtt   = std::make_unique<SliderAttachment>(apvts, GlitchFXAudioProcessor::kParamDensity,   densitySlider);
-    dryWetAtt    = std::make_unique<SliderAttachment>(apvts, GlitchFXAudioProcessor::kParamDryWet,    dryWetSlider);
-    tempoSyncAtt = std::make_unique<ButtonAttachment>(apvts, GlitchFXAudioProcessor::kParamTempoSync, tempoSyncButton);
+    glitchAtt        = std::make_unique<SliderAttachment>(apvts, glitchfx::params::kGlitch, glitchSlider);
+    stutterAtt       = std::make_unique<SliderAttachment>(apvts, glitchfx::params::kStutter, stutterSlider);
+    gateAtt          = std::make_unique<SliderAttachment>(apvts, glitchfx::params::kGate, gateSlider);
+    sliceAtt         = std::make_unique<SliderAttachment>(apvts, glitchfx::params::kSlice, sliceSlider);
+    pitchAtt         = std::make_unique<SliderAttachment>(apvts, glitchfx::params::kPitch, pitchSlider);
+    densityAtt       = std::make_unique<SliderAttachment>(apvts, glitchfx::params::kDensity, densitySlider);
+    dryWetAtt        = std::make_unique<SliderAttachment>(apvts, glitchfx::params::kDryWet, dryWetSlider);
+    tempoSyncAtt     = std::make_unique<ButtonAttachment>(apvts, glitchfx::params::kTempoSync, tempoSyncButton);
 
-    // Immediate readout refresh when dragging knobs
-    auto hook = [this](juce::Slider& s) {
-        s.onValueChange = [this] { refreshReadouts(); };
-    };
-    hook(glitchSlider);
-    hook(stutterSlider);
-    hook(gateSlider);
-    hook(sliceSlider);
-    hook(pitchSlider);
-    hook(densitySlider);
-    hook(dryWetSlider);
+    stutterEnableAtt = std::make_unique<ButtonAttachment>(apvts, glitchfx::params::kStutterEnable, stutterEnableBtn);
+    gateEnableAtt    = std::make_unique<ButtonAttachment>(apvts, glitchfx::params::kGateEnable, gateEnableBtn);
+    sliceEnableAtt   = std::make_unique<ButtonAttachment>(apvts, glitchfx::params::kSliceEnable, sliceEnableBtn);
+    pitchEnableAtt   = std::make_unique<ButtonAttachment>(apvts, glitchfx::params::kPitchEnable, pitchEnableBtn);
+    textureEnableAtt = std::make_unique<ButtonAttachment>(apvts, glitchfx::params::kTextureEnable, textureEnableBtn);
+
+    texModeAtt       = std::make_unique<SliderAttachment>(apvts, glitchfx::params::kTextureMode, texModeSlider);
+    texLengthAtt     = std::make_unique<SliderAttachment>(apvts, glitchfx::params::kTextureLength, texLengthSlider);
+    texDensityAtt    = std::make_unique<SliderAttachment>(apvts, glitchfx::params::kTextureDensity, texDensitySlider);
+
+    sampleSourceAtt  = std::make_unique<ButtonAttachment>(apvts, glitchfx::params::kSampleSource, sampleSourceButton);
+    sampleHoldAtt    = std::make_unique<ButtonAttachment>(apvts, glitchfx::params::kSampleHold, sampleHoldButton);
 
     cachedPattern = audioProcessor.getActivePatterns();
     cachedPatternVersion = audioProcessor.getPatternVersion();
+    cachedSampleVersion = 0;
 
     refreshReadouts();
     startTimerHz(30);
@@ -102,207 +146,376 @@ void GlitchFXAudioProcessorEditor::configureKnob(juce::Slider& slider,
 {
     slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    slider.setRotaryParameters(juce::MathConstants<float>::pi * 1.22f,
-                               juce::MathConstants<float>::pi * 2.78f,
-                               true);
     slider.getProperties().set("accentColour", static_cast<juce::int64>(accent.getARGB()));
-    if (isMacro)
-        slider.getProperties().set("isMacro", true);
-    if (isBipolar)
-        slider.getProperties().set("isBipolar", true);
+    slider.getProperties().set("isMacro", isMacro);
+    slider.getProperties().set("isBipolar", isBipolar);
     addAndMakeVisible(slider);
 
     nameLabel.setText(name, juce::dontSendNotification);
-    nameLabel.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
     nameLabel.setJustificationType(juce::Justification::centred);
-    nameLabel.setColour(juce::Label::textColourId, Palette::textMuted.brighter(0.25f));
+    nameLabel.setFont(juce::FontOptions(isMacro ? 14.0f : 10.5f).withStyle("Bold"));
+    nameLabel.setColour(juce::Label::textColourId, isMacro ? Palette::textPrimary : Palette::textMuted);
     addAndMakeVisible(nameLabel);
 
-    valueLabel.setFont(juce::Font(juce::FontOptions(12.5f, juce::Font::bold)));
     valueLabel.setJustificationType(juce::Justification::centred);
-    valueLabel.setColour(juce::Label::textColourId, Palette::textPrimary);
+    valueLabel.setFont(juce::FontOptions(isMacro ? 16.0f : 11.0f).withStyle("Bold"));
+    valueLabel.setColour(juce::Label::textColourId, isMacro ? accent : Palette::textPrimary);
+    valueLabel.setColour(juce::Label::backgroundColourId, isMacro ? juce::Colours::transparentBlack : Palette::bgDark);
     addAndMakeVisible(valueLabel);
+}
+
+void GlitchFXAudioProcessorEditor::configurePowerPill(juce::ToggleButton& btn, juce::Colour accent)
+{
+    btn.getProperties().set("isPowerPill", true);
+    btn.getProperties().set("accentColour", static_cast<juce::int64>(accent.getARGB()));
+    addAndMakeVisible(btn);
+}
+
+void GlitchFXAudioProcessorEditor::openSampleChooser()
+{
+    fileChooser = std::make_unique<juce::FileChooser>(
+        "Load Audio Sample for Glitch FX Texture Engine",
+        juce::File{},
+        audioProcessor.getSupportedSampleWildcard());
+
+    constexpr auto chooserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
+    fileChooser->launchAsync(chooserFlags, [this](const juce::FileChooser& fc) {
+        const auto file = fc.getResult();
+        if (file.existsAsFile())
+            audioProcessor.loadSampleFromFile(file, true);
+    });
+}
+
+bool GlitchFXAudioProcessorEditor::isInterestedInFileDrag(const juce::StringArray& files)
+{
+    for (const auto& f : files)
+    {
+        if (audioProcessor.isSupportedAudioFile(juce::File(f)))
+            return true;
+    }
+    return false;
+}
+
+void GlitchFXAudioProcessorEditor::fileDragEnter(const juce::StringArray&, int, int)
+{
+    waveformDisplay.setDragOver(true);
+}
+
+void GlitchFXAudioProcessorEditor::fileDragExit(const juce::StringArray&)
+{
+    waveformDisplay.setDragOver(false);
+}
+
+void GlitchFXAudioProcessorEditor::filesDropped(const juce::StringArray& files, int, int)
+{
+    waveformDisplay.setDragOver(false);
+    for (const auto& f : files)
+    {
+        juce::File file(f);
+        if (audioProcessor.isSupportedAudioFile(file))
+        {
+            audioProcessor.loadSampleFromFile(file, true);
+            break;
+        }
+    }
+}
+
+void GlitchFXAudioProcessorEditor::paint(juce::Graphics& g)
+{
+    juce::ColourGradient bg(Palette::bgMid, 0.0f, 0.0f, Palette::bgDark, 0.0f, static_cast<float>(getHeight()), false);
+    g.setGradientFill(bg);
+    g.fillAll();
+
+    // Header bar background
+    const auto headerRect = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(getWidth()), 56.0f);
+    g.setColour(Palette::bgDark.withAlpha(0.92f));
+    g.fillRect(headerRect);
+    g.setColour(Palette::cardBorder);
+    g.drawHorizontalLine(56, 0.0f, static_cast<float>(getWidth()));
+
+    // Brand title + v2.0 badge
+    g.setColour(Palette::textPrimary);
+    g.setFont(juce::FontOptions(22.0f).withStyle("Bold"));
+    g.drawText("GLITCH FX", 20, 8, 125, 24, juce::Justification::centredLeft);
+
+    const auto verPill = juce::Rectangle<float>(146.0f, 11.0f, 40.0f, 18.0f);
+    g.setColour(Palette::cyan.withAlpha(0.18f));
+    g.fillRoundedRectangle(verPill, 4.0f);
+    g.setColour(Palette::cyan);
+    g.drawRoundedRectangle(verPill, 4.0f, 1.0f);
+    g.setFont(juce::FontOptions(10.0f).withStyle("Bold"));
+    g.drawText("v2.0", verPill.toNearestInt(), juce::Justification::centred);
+
+    g.setColour(Palette::textMuted);
+    g.setFont(juce::FontOptions(10.0f).withStyle("Bold"));
+    g.drawText("GRANULAR GLITCH & SAMPLE-TO-TEXTURE ENGINE", 20, 34, 340, 14, juce::Justification::centredLeft);
+
+    // Sample drop zone card container
+    const auto sampleCard = juce::Rectangle<float>(20.0f, 64.0f, 920.0f, 88.0f);
+    g.setColour(Palette::cardBg);
+    g.fillRoundedRectangle(sampleCard, 10.0f);
+    g.setColour(Palette::cardBorder);
+    g.drawRoundedRectangle(sampleCard, 10.0f, 1.1f);
+
+    // Main 3-column control deck cards
+    auto drawCard = [&](juce::Rectangle<float> r, const juce::String& heading, juce::Colour accent) {
+        g.setColour(Palette::cardBg);
+        g.fillRoundedRectangle(r, 10.0f);
+        g.setColour(accent.withAlpha(0.30f));
+        g.drawRoundedRectangle(r, 10.0f, 1.2f);
+        g.setColour(Palette::textMuted);
+        g.setFont(juce::FontOptions(10.0f).withStyle("Bold"));
+        g.drawText(heading, r.withHeight(24.0f).reduced(12.0f, 4.0f).toNearestInt(),
+                   juce::Justification::centredLeft);
+    };
+
+    drawCard({ 20.0f,  162.0f, 288.0f, 370.0f }, "TIME & RHYTHM",   Palette::coral);
+    drawCard({ 320.0f, 162.0f, 320.0f, 370.0f }, "MACRO ENGINE",    Palette::cyan);
+    drawCard({ 652.0f, 162.0f, 288.0f, 370.0f }, "GRAIN & TEXTURE", Palette::violet);
+
+    // Nested SAMPLE-TO-TEXTURE sub-panel inside right card
+    const auto texSubCard = juce::Rectangle<float>(662.0f, 336.0f, 268.0f, 186.0f);
+    g.setColour(Palette::subCardBg);
+    g.fillRoundedRectangle(texSubCard, 8.0f);
+    g.setColour(textureEnableBtn.getToggleState() ? Palette::cyan.withAlpha(0.45f) : Palette::cardBorder);
+    g.drawRoundedRectangle(texSubCard, 8.0f, 1.2f);
+
+    g.setColour(textureEnableBtn.getToggleState() ? Palette::cyan : Palette::textMuted);
+    g.setFont(juce::FontOptions(10.0f).withStyle("Bold"));
+    g.drawText("SAMPLE-TO-TEXTURE", 672, 342, 165, 18, juce::Justification::centredLeft);
+
+    // Bottom visualizer deck card
+    const auto vizCard = juce::Rectangle<float>(20.0f, 544.0f, 920.0f, 122.0f);
+    g.setColour(Palette::cardBg);
+    g.fillRoundedRectangle(vizCard, 10.0f);
+    g.setColour(Palette::cardBorder);
+    g.drawRoundedRectangle(vizCard, 10.0f, 1.1f);
+}
+
+void GlitchFXAudioProcessorEditor::resized()
+{
+    // Header controls (right-aligned)
+    randomizeButton.setBounds(getWidth() - 122, 13, 102, 30);
+    tempoSyncButton.setBounds(getWidth() - 252, 13, 120, 30);
+    bpmBadge.setBounds(getWidth() - 390, 13, 128, 30);
+
+    // Sample Drop Zone & Waveform Strip (y: 64..152)
+    waveformDisplay.setBounds(28, 72, 650, 72);
+    loadSampleButton.setBounds(690, 73, 114, 32);
+    clearSampleButton.setBounds(812, 73, 118, 32);
+    sampleSourceButton.setBounds(690, 111, 114, 32);
+    sampleHoldButton.setBounds(812, 111, 118, 32);
+
+    // Helper for placing a knob with an optional ON/OFF power pill beside its title
+    auto placeModuleKnob = [](int cx, int topY, int knobSize,
+                              juce::Slider& s, juce::Label& name, juce::Label& val,
+                              juce::ToggleButton* powerPill) {
+        if (powerPill != nullptr)
+        {
+            name.setJustificationType(juce::Justification::centredLeft);
+            name.setBounds(cx - 58, topY, 68, 18);
+            powerPill->setBounds(cx + 12, topY, 46, 18);
+        }
+        else
+        {
+            name.setJustificationType(juce::Justification::centred);
+            name.setBounds(cx - 54, topY, 108, 18);
+        }
+        s.setBounds(cx - knobSize / 2, topY + 20, knobSize, knobSize);
+        val.setBounds(cx - 42, topY + 22 + knobSize, 84, 19);
+    };
+
+    // Left Card: TIME & RHYTHM (x: 20..308, y: 162..532)
+    placeModuleKnob(92,  194, 92, stutterSlider, stutterName, stutterValue, &stutterEnableBtn);
+    placeModuleKnob(236, 194, 92, gateSlider,    gateName,    gateValue,    &gateEnableBtn);
+    placeModuleKnob(164, 366, 92, sliceSlider,   sliceName,   sliceValue,   &sliceEnableBtn);
+
+    // Center Card: MACRO ENGINE (x: 320..640, y: 162..532)
+    glitchNameLabel.setBounds(400, 182, 160, 20);
+    glitchSlider.setBounds(372, 198, 216, 216);
+    glitchValueLabel.setBounds(420, 410, 120, 24);
+
+    // DRY/WET anchored neatly below GLITCH dial
+    dryWetName.setJustificationType(juce::Justification::centredRight);
+    dryWetName.setBounds(340, 468, 90, 20);
+    dryWetSlider.setBounds(442, 444, 72, 72);
+    dryWetValue.setBounds(524, 468, 76, 22);
+
+    // Right Card: GRAIN & TEXTURE (x: 652..940, y: 162..532)
+    placeModuleKnob(724, 190, 82, pitchSlider,   pitchName,   pitchValue,   &pitchEnableBtn);
+    placeModuleKnob(868, 190, 82, densitySlider, densityName, densityValue, nullptr);
+
+    // Nested SAMPLE-TO-TEXTURE sub-panel (x: 662..930, y: 336..522)
+    textureEnableBtn.setBounds(874, 342, 48, 18);
+    placeModuleKnob(730, 366, 58, texLengthSlider,  texLengthName,  texLengthValue,  nullptr);
+    placeModuleKnob(862, 366, 58, texDensitySlider, texDensityName, texDensityValue, nullptr);
+
+    texModeName.setBounds(672, 470, 140, 16);
+    texModeZoneBadge.setBounds(844, 469, 76, 18);
+    texModeSlider.setBounds(670, 490, 252, 26);
+
+    // Bottom Visualizer Deck (y: 544..666)
+    gateVizTitle.setBounds(32, 552, 260, 16);
+    gateViz.setBounds(32, 572, 440, 82);
+
+    sliceVizTitle.setBounds(488, 552, 260, 16);
+    sliceViz.setBounds(488, 572, 440, 82);
 }
 
 void GlitchFXAudioProcessorEditor::refreshReadouts()
 {
     const auto& apvts = audioProcessor.getAPVTS();
-    const float glitchVal  = apvts.getRawParameterValue(GlitchFXAudioProcessor::kParamGlitch)->load();
-    const float stutterVal = apvts.getRawParameterValue(GlitchFXAudioProcessor::kParamStutter)->load();
-    const float gateVal    = apvts.getRawParameterValue(GlitchFXAudioProcessor::kParamGate)->load();
-    const int sliceIdx     = static_cast<int>(std::lround(apvts.getRawParameterValue(GlitchFXAudioProcessor::kParamSlice)->load()));
-    const float pitchVal   = apvts.getRawParameterValue(GlitchFXAudioProcessor::kParamPitch)->load();
-    const float densityVal = apvts.getRawParameterValue(GlitchFXAudioProcessor::kParamDensity)->load();
-    const float dryWetVal  = apvts.getRawParameterValue(GlitchFXAudioProcessor::kParamDryWet)->load();
-    const bool syncOn      = apvts.getRawParameterValue(GlitchFXAudioProcessor::kParamTempoSync)->load() >= 0.5f;
+    const bool syncOn     = (*apvts.getRawParameterValue(glitchfx::params::kTempoSync)) >= 0.5f;
+    const float macroPct  = *apvts.getRawParameterValue(glitchfx::params::kGlitch);
+    const float stutter   = *apvts.getRawParameterValue(glitchfx::params::kStutter) * 0.01f;
+    const float gatePct   = *apvts.getRawParameterValue(glitchfx::params::kGate);
+    const int sliceIdx    = static_cast<int>(std::round(*apvts.getRawParameterValue(glitchfx::params::kSlice)));
+    const float pitchSt   = *apvts.getRawParameterValue(glitchfx::params::kPitch);
+    const float densPct   = *apvts.getRawParameterValue(glitchfx::params::kDensity);
+    const float dryWetPct = *apvts.getRawParameterValue(glitchfx::params::kDryWet);
 
-    glitchValueLabel.setText(juce::String(juce::roundToInt(glitchVal)) + "%", juce::dontSendNotification);
-    stutterValue.setText(GlitchFXAudioProcessor::getStutterDisplayText(stutterVal, syncOn), juce::dontSendNotification);
-    gateValue.setText(juce::String(juce::roundToInt(gateVal)) + "%", juce::dontSendNotification);
-    const int numSlices = GlitchFXAudioProcessor::getSliceCountFromChoiceIndex(sliceIdx);
-    sliceValue.setText(juce::String(numSlices) + " SL", juce::dontSendNotification);
+    const bool stutterOn  = (*apvts.getRawParameterValue(glitchfx::params::kStutterEnable)) >= 0.5f;
+    const bool gateOn     = (*apvts.getRawParameterValue(glitchfx::params::kGateEnable)) >= 0.5f;
+    const bool sliceOn    = (*apvts.getRawParameterValue(glitchfx::params::kSliceEnable)) >= 0.5f;
+    const bool pitchOn    = (*apvts.getRawParameterValue(glitchfx::params::kPitchEnable)) >= 0.5f;
+    const bool texOn      = (*apvts.getRawParameterValue(glitchfx::params::kTextureEnable)) >= 0.5f;
 
-    const juce::String pSign = (pitchVal > 0.04f) ? "+" : "";
-    pitchValue.setText(pSign + juce::String(pitchVal, 1) + " st", juce::dontSendNotification);
-    densityValue.setText(juce::String(juce::roundToInt(densityVal)) + "%", juce::dontSendNotification);
-    dryWetValue.setText(juce::String(juce::roundToInt(dryWetVal)) + "%", juce::dontSendNotification);
+    const float texModePct = *apvts.getRawParameterValue(glitchfx::params::kTextureMode);
+    const float texLenPct  = *apvts.getRawParameterValue(glitchfx::params::kTextureLength);
+    const float texDenPct  = *apvts.getRawParameterValue(glitchfx::params::kTextureDensity);
+    const bool sampleSrc   = (*apvts.getRawParameterValue(glitchfx::params::kSampleSource)) >= 0.5f;
+
+    glitchValueLabel.setText(juce::String(static_cast<int>(std::round(macroPct))) + "%", juce::dontSendNotification);
+
+    if (syncOn)
+    {
+        static constexpr const char* kDivLabels[5] = { "1/64", "1/32", "1/16", "1/8", "1/4" };
+        const int divIdx = glitchfx::dsp::TimingClock::getStutterSubdivisionIndex(stutter);
+        stutterValue.setText(kDivLabels[divIdx], juce::dontSendNotification);
+    }
+    else
+    {
+        const double ms = 15.0 * std::pow(500.0 / 15.0, static_cast<double>(std::clamp(stutter, 0.0f, 1.0f)));
+        stutterValue.setText(juce::String(static_cast<int>(std::round(ms))) + " ms", juce::dontSendNotification);
+    }
+
+    gateValue.setText(juce::String(static_cast<int>(std::round(gatePct))) + "%", juce::dontSendNotification);
+    sliceValue.setText(juce::String(glitchfx::dsp::TimingClock::getSliceCountFromIndex(sliceIdx)) + " slices",
+                       juce::dontSendNotification);
+
+    const auto pitchStr = (pitchSt > 0.05f ? "+" : "") + juce::String(pitchSt, 1) + " st";
+    pitchValue.setText(pitchStr, juce::dontSendNotification);
+    densityValue.setText(juce::String(static_cast<int>(std::round(densPct))) + "%", juce::dontSendNotification);
+    dryWetValue.setText(juce::String(static_cast<int>(std::round(dryWetPct))) + "%", juce::dontSendNotification);
+
+    texLengthValue.setText(juce::String(static_cast<int>(std::round(texLenPct))) + "%", juce::dontSendNotification);
+    texDensityValue.setText(juce::String(static_cast<int>(std::round(texDenPct))) + "%", juce::dontSendNotification);
+
+    if (texModePct < 35.0f)
+    {
+        texModeZoneBadge.setText("GLITCH", juce::dontSendNotification);
+        texModeZoneBadge.setColour(juce::Label::textColourId, Palette::coral);
+    }
+    else if (texModePct < 70.0f)
+    {
+        texModeZoneBadge.setText("HYBRID", juce::dontSendNotification);
+        texModeZoneBadge.setColour(juce::Label::textColourId, Palette::violet);
+    }
+    else
+    {
+        texModeZoneBadge.setText("PAD", juce::dontSendNotification);
+        texModeZoneBadge.setColour(juce::Label::textColourId, Palette::cyan);
+    }
+
+    sampleSourceButton.setButtonText(sampleSrc ? "SAMPLE" : "TRACK");
+
+    // Visually dim disabled modules so the active signal chain is immediately clear
+    stutterSlider.setAlpha(stutterOn ? 1.0f : 0.32f);
+    stutterValue.setAlpha(stutterOn ? 1.0f : 0.40f);
+
+    gateSlider.setAlpha(gateOn ? 1.0f : 0.32f);
+    gateValue.setAlpha(gateOn ? 1.0f : 0.40f);
+
+    sliceSlider.setAlpha(sliceOn ? 1.0f : 0.32f);
+    sliceValue.setAlpha(sliceOn ? 1.0f : 0.40f);
+
+    pitchSlider.setAlpha(pitchOn ? 1.0f : 0.32f);
+    pitchValue.setAlpha(pitchOn ? 1.0f : 0.40f);
+    densitySlider.setAlpha(pitchOn ? 1.0f : 0.45f);
+    densityValue.setAlpha(pitchOn ? 1.0f : 0.50f);
+
+    const float texAlpha = texOn ? 1.0f : 0.32f;
+    texLengthSlider.setAlpha(texAlpha);
+    texLengthValue.setAlpha(texOn ? 1.0f : 0.40f);
+    texDensitySlider.setAlpha(texAlpha);
+    texDensityValue.setAlpha(texOn ? 1.0f : 0.40f);
+    texModeSlider.setAlpha(texAlpha);
+    texModeZoneBadge.setAlpha(texOn ? 1.0f : 0.40f);
 
     const auto& tel = audioProcessor.getTelemetry();
     const float bpm = tel.currentBpm.load(std::memory_order_relaxed);
-    bpmBadge.setText(syncOn ? (juce::String(juce::roundToInt(bpm)) + " BPM SYNC") : "FREE MS",
+    bpmBadge.setText(juce::String(bpm, 1) + (syncOn ? " BPM · SYNC" : " BPM · FREE"),
                      juce::dontSendNotification);
-
-    const uint32_t ver = audioProcessor.getPatternVersion();
-    if (ver != cachedPatternVersion)
-    {
-        cachedPattern = audioProcessor.getActivePatterns();
-        cachedPatternVersion = ver;
-    }
-
-    const float effGate = (gateVal * 0.01f) * (glitchVal * 0.01f);
-    gateViz.updateState(cachedPattern.gate,
-                        tel.currentGateStep.load(std::memory_order_relaxed),
-                        effGate,
-                        tel.currentGateGain.load(std::memory_order_relaxed));
-
-    sliceViz.updateState(cachedPattern.slice,
-                         numSlices,
-                         tel.currentSliceIndex.load(std::memory_order_relaxed),
-                         glitchVal * 0.01f);
 }
 
 void GlitchFXAudioProcessorEditor::timerCallback()
 {
     refreshReadouts();
-}
 
-void GlitchFXAudioProcessorEditor::paint(juce::Graphics& g)
-{
-    const auto bounds = getLocalBounds().toFloat();
+    const uint32_t patVer = audioProcessor.getPatternVersion();
+    if (patVer != cachedPatternVersion)
+    {
+        cachedPattern = audioProcessor.getActivePatterns();
+        cachedPatternVersion = patVer;
+    }
 
-    // Background obsidian gradient
-    juce::ColourGradient bg(Palette::bgMid, 0.0f, 0.0f,
-                            Palette::bgDark, 0.0f, bounds.getHeight(), false);
-    g.setGradientFill(bg);
-    g.fillAll();
+    const uint32_t smpVer = audioProcessor.getSampleVersion();
+    if (smpVer != cachedSampleVersion)
+    {
+        std::array<float, SampleWaveformDisplay::kPreviewBins> peaks{};
+        audioProcessor.copySampleWaveformPeaks(peaks);
+        waveformDisplay.setSampleData(audioProcessor.hasLoadedSample(),
+                                      audioProcessor.getLoadedSampleName(),
+                                      audioProcessor.getLoadedSampleDurationSeconds(),
+                                      peaks);
+        cachedSampleVersion = smpVer;
+    }
 
-    // Subtle background dot grid
-    g.setColour(juce::Colours::white.withAlpha(0.025f));
-    for (int gx = 16; gx < getWidth(); gx += 24)
-        for (int gy = 70; gy < getHeight() - 12; gy += 24)
-            g.fillRect(gx, gy, 1, 1);
+    const auto& apvts = audioProcessor.getAPVTS();
+    const float macro     = *apvts.getRawParameterValue(glitchfx::params::kGlitch) * 0.01f;
+    const float gate      = *apvts.getRawParameterValue(glitchfx::params::kGate) * 0.01f;
+    const int sliceIdx    = static_cast<int>(std::round(*apvts.getRawParameterValue(glitchfx::params::kSlice)));
+    const int numSlices   = glitchfx::dsp::TimingClock::getSliceCountFromIndex(sliceIdx);
+    const bool gateOn     = (*apvts.getRawParameterValue(glitchfx::params::kGateEnable)) >= 0.5f;
+    const bool sliceOn    = (*apvts.getRawParameterValue(glitchfx::params::kSliceEnable)) >= 0.5f;
+    const bool texOn      = (*apvts.getRawParameterValue(glitchfx::params::kTextureEnable)) >= 0.5f;
+    const bool sampleSrc  = (*apvts.getRawParameterValue(glitchfx::params::kSampleSource)) >= 0.5f;
 
-    // Header bar
-    const auto headerRect = juce::Rectangle<float>(0.0f, 0.0f, bounds.getWidth(), 62.0f);
-    g.setColour(juce::Colour(0xFF0E121B));
-    g.fillRect(headerRect);
-    g.setColour(Palette::cardBorder);
-    g.drawLine(0.0f, 62.0f, bounds.getWidth(), 62.0f, 1.0f);
+    const auto& tel = audioProcessor.getTelemetry();
+    gateViz.updateState(cachedPattern.gate,
+                        tel.currentGateStep.load(std::memory_order_relaxed),
+                        gate * macro,
+                        tel.currentGateGain.load(std::memory_order_relaxed),
+                        gateOn);
 
-    // Subtle glowing accent hairline along top edge
-    juce::ColourGradient topGlow(Palette::cyan.withAlpha(0.0f), 0.0f, 0.0f,
-                                 Palette::cyan.withAlpha(0.75f), bounds.getCentreX(), 0.0f, false);
-    topGlow.addColour(1.0, Palette::violet.withAlpha(0.0f));
-    g.setGradientFill(topGlow);
-    g.fillRect(0.0f, 0.0f, bounds.getWidth(), 2.5f);
+    sliceViz.updateState(cachedPattern.slice,
+                         numSlices,
+                         tel.currentSliceIndex.load(std::memory_order_relaxed),
+                         macro,
+                         sliceOn);
 
-    // Brand Title
-    g.setColour(Palette::textPrimary);
-    g.setFont(juce::Font(juce::FontOptions(22.0f, juce::Font::bold)));
-    g.drawText("GLITCH FX", 24, 11, 220, 26, juce::Justification::centredLeft, false);
+    std::array<float, glitchfx::dsp::TextureEngine::kNumTelemetryPlayheads> grainPh{};
+    for (size_t i = 0; i < grainPh.size(); ++i)
+        grainPh[i] = tel.grainPlayheads[i].load(std::memory_order_relaxed);
 
-    g.setColour(Palette::cyan.withAlpha(0.85f));
-    g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
-    g.drawText("GRANULAR  //  STUTTER  //  FORMANT SHIFT", 25, 37, 280, 14, juce::Justification::centredLeft, false);
+    std::array<float, glitchfx::dsp::VisualTelemetry::kLiveWaveBins> livePeaks{};
+    for (size_t i = 0; i < livePeaks.size(); ++i)
+        livePeaks[i] = tel.liveWavePeaks[i].load(std::memory_order_relaxed);
 
-    // BPM badge pill frame
-    const auto bpmRect = bpmBadge.getBounds().toFloat();
-    g.setColour(Palette::cardBg);
-    g.fillRoundedRectangle(bpmRect, 6.0f);
-    g.setColour(Palette::cyan.withAlpha(0.35f));
-    g.drawRoundedRectangle(bpmRect, 6.0f, 1.0f);
-
-    // Control deck cards (left wing, center macro, right wing)
-    auto drawCard = [&g](juce::Rectangle<float> r, juce::Colour accent) {
-        g.setColour(Palette::cardBg.withAlpha(0.92f));
-        g.fillRoundedRectangle(r, 12.0f);
-        g.setColour(accent.withAlpha(0.22f));
-        g.drawRoundedRectangle(r, 12.0f, 1.2f);
-    };
-
-    drawCard({ 20.0f, 80.0f, 240.0f, 300.0f }, Palette::amber);
-    drawCard({ 276.0f, 76.0f, 268.0f, 308.0f }, Palette::cyan);
-    drawCard({ 560.0f, 80.0f, 240.0f, 300.0f }, Palette::violet);
-
-    // Subtle section tags inside wing cards
-    g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
-    g.setColour(Palette::textMuted.withAlpha(0.75f));
-    g.drawText("TIME & RHYTHM", 20, 89, 240, 14, juce::Justification::centred, false);
-    g.drawText("MACRO ENGINE",  276, 87, 268, 14, juce::Justification::centred, false);
-    g.drawText("GRAIN & MIX",   560, 89, 240, 14, juce::Justification::centred, false);
-
-    // Subtle radial halo behind GLITCH macro knob
-    const auto mc = glitchSlider.getBounds().toFloat().getCentre();
-    juce::ColourGradient halo(Palette::cyan.withAlpha(0.11f), mc.x, mc.y,
-                              Palette::cyan.withAlpha(0.0f), mc.x, mc.y + 128.0f, true);
-    g.setGradientFill(halo);
-    g.fillEllipse(mc.x - 128.0f, mc.y - 128.0f, 256.0f, 256.0f);
-
-    // Bottom visualizer panel card
-    drawCard({ 20.0f, 398.0f, 780.0f, 124.0f }, Palette::cardBorder.brighter(0.3f));
-
-    // Pill background behind secondary value readouts
-    auto drawValuePill = [&g](const juce::Label& lbl, juce::Colour accent) {
-        const auto r = lbl.getBounds().toFloat();
-        g.setColour(Palette::bgDark.withAlpha(0.85f));
-        g.fillRoundedRectangle(r, 4.0f);
-        g.setColour(accent.withAlpha(0.30f));
-        g.drawRoundedRectangle(r, 4.0f, 0.8f);
-    };
-    drawValuePill(stutterValue, Palette::coral);
-    drawValuePill(gateValue,    Palette::amber);
-    drawValuePill(sliceValue,   Palette::emerald);
-    drawValuePill(pitchValue,   Palette::violet);
-    drawValuePill(densityValue, Palette::cyan);
-    drawValuePill(dryWetValue,  Palette::emerald);
-}
-
-void GlitchFXAudioProcessorEditor::resized()
-{
-    // Header controls
-    randomizeButton.setBounds(getWidth() - 150, 14, 128, 34);
-    tempoSyncButton.setBounds(getWidth() - 284, 14, 122, 34);
-    bpmBadge.setBounds(getWidth() - 404, 17, 108, 28);
-
-    // Helper to lay out a secondary knob column
-    auto placeSmallKnob = [](juce::Slider& s, juce::Label& name, juce::Label& val, int cx, int topY) {
-        const int kw = 94;
-        const int kh = 92;
-        name.setBounds(cx - 48, topY, 96, 15);
-        s.setBounds(cx - kw / 2, topY + 14, kw, kh);
-        val.setBounds(cx - 38, topY + 104, 76, 20);
-    };
-
-    // Left Wing card (x=20..260, y=80..380)
-    placeSmallKnob(stutterSlider, stutterName, stutterValue, 86, 108);
-    placeSmallKnob(gateSlider,    gateName,    gateValue,    194, 108);
-    placeSmallKnob(sliceSlider,   sliceName,   sliceValue,   140, 240);
-
-    // Centerpiece Macro card (x=276..544, y=76..384)
-    const int mcx = 410;
-    glitchSlider.setBounds(mcx - 108, 104, 216, 216);
-    glitchValueLabel.setBounds(mcx - 60, 316, 120, 28);
-    glitchNameLabel.setBounds(mcx - 70, 344, 140, 22);
-
-    // Right Wing card (x=560..800, y=80..380)
-    placeSmallKnob(pitchSlider,   pitchName,   pitchValue,   626, 108);
-    placeSmallKnob(densitySlider, densityName, densityValue, 734, 108);
-    placeSmallKnob(dryWetSlider,  dryWetName,  dryWetValue,  680, 240);
-
-    // Bottom Live Visualizers (x=20..800, y=398..522)
-    gateVizTitle.setBounds(36, 408, 360, 16);
-    gateViz.setBounds(36, 428, 366, 78);
-
-    sliceVizTitle.setBounds(418, 408, 366, 16);
-    sliceViz.setBounds(418, 428, 366, 78);
+    waveformDisplay.updateLiveState(sampleSrc,
+                                    texOn,
+                                    tel.samplePlayheadNorm.load(std::memory_order_relaxed),
+                                    grainPh,
+                                    livePeaks,
+                                    tel.liveWaveWriteBin.load(std::memory_order_relaxed));
 }
